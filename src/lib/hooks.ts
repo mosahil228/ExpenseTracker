@@ -11,9 +11,9 @@ export const useInvestments = () => useLiveQuery(() => db.investments.orderBy('b
 export const useContacts = () => useLiveQuery(() => db.contacts.orderBy('name').toArray(), [])
 export const useKhata = () => useLiveQuery(() => db.khata.toArray(), [])
 export const useBills = () => useLiveQuery(() => db.bills.orderBy('number').reverse().toArray(), [])
+/** '' when not set yet, undefined only while loading */
 export function useSetting(key: string) {
-  const row = useLiveQuery(() => db.settings.get(key), [key])
-  return row === undefined ? undefined : row?.value ?? ''
+  return useLiveQuery(() => db.settings.get(key).then((r) => r?.value ?? ''), [key])
 }
 export const saveSetting = (key: string, value: string) => db.settings.put({ key, value })
 export const useAutopays = () => useLiveQuery(() => db.autopays.toArray(), [])

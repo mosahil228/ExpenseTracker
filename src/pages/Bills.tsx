@@ -178,6 +178,64 @@ function ProfileSheet({ name: n0, upi: u0, qr: q0, onClose }: { name: string; up
   )
 }
 
+/** Your name, UPI ID and scanner, editable right inside a bill. Saves instantly; used on every receipt. */
+function PaymentDetails() {
+  const myName = useSetting('myName')
+  const upi = useSetting('upi')
+  const qr = useSetting('qrImage')
+  const [name, setName] = useState<string | null>(null)
+  const [upiText, setUpiText] = useState<string | null>(null)
+  const [cropSrc, setCropSrc] = useState<string | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  if (myName === undefined || upi === undefined || qr === undefined) return null
+  const nameVal = name ?? myName
+  const upiVal = upiText ?? upi
+
+  return (
+    <>
+      <SectionLabel right={<span className="text-[11px] text-zinc-600">Used on all bills</span>}>Your payment details</SectionLabel>
+      <Card className="space-y-3">
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <div className="mb-1 px-1 text-[12px] font-medium text-zinc-500">Your name</div>
+            <Input value={nameVal} placeholder="e.g. Sahil" onChange={(e) => setName(e.target.value)} onBlur={() => saveSetting('myName', nameVal.trim())} className="h-11 text-[15px]" />
+          </div>
+          <div>
+            <div className="mb-1 px-1 text-[12px] font-medium text-zinc-500">UPI ID</div>
+            <div className="relative">
+              <Input value={upiVal} placeholder="name@okaxis" autoCapitalize="none" onChange={(e) => setUpiText(e.target.value)} onBlur={() => saveSetting('upi', upiVal.trim())} className="h-11 pr-10 text-[15px]" />
+              <button type="button" aria-label="Copy UPI ID" disabled={!upiVal.trim()} onClick={async () => { tap(); if (await copyText(upiVal.trim())) toast.success('UPI ID copied') }}
+                className="absolute right-1.5 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-lg text-zinc-400 active:bg-white/10 disabled:opacity-30"><Copy className="size-4" /></button>
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={() => { tap(); qr ? setCropSrc(qr) : fileRef.current?.click() }}
+            className="grid size-[76px] shrink-0 place-items-center overflow-hidden rounded-xl bg-white/[0.06]">
+            {qr ? <img src={qr} alt="Your scanner" className="size-full object-cover" /> : <QrCode className="size-7 text-zinc-600" />}
+          </button>
+          <div className="min-w-0 flex-1 space-y-2">
+            <button type="button" onClick={() => { tap(); fileRef.current?.click() }}
+              className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-lime-300 text-[14px] font-semibold text-zinc-950"><ImageUp className="size-4" /> {qr ? 'Change QR scanner' : 'Upload QR scanner'}</button>
+            {qr ? (
+              <div className="flex gap-2">
+                <button type="button" onClick={() => { tap(); setCropSrc(qr) }} className="h-9 flex-1 rounded-xl bg-white/[0.06] text-[13px] font-semibold">Crop</button>
+                <button type="button" onClick={() => { tap(); saveSetting('qrImage', ''); toast('Scanner removed') }} aria-label="Remove scanner" className="grid size-9 place-items-center rounded-xl bg-rose-500/10 text-rose-400"><Trash2 className="size-4" /></button>
+              </div>
+            ) : <p className="px-1 text-[11.5px] leading-snug text-zinc-500">From your gallery. You can crop it after picking.</p>}
+          </div>
+        </div>
+      </Card>
+      <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={async (e) => {
+        const f = e.target.files?.[0]; e.target.value = ''
+        if (!f) return
+        try { setCropSrc(await readImage(f)) } catch { toast.error('Could not open that image') }
+      }} />
+      {cropSrc && <QrCrop src={cropSrc} onCancel={() => setCropSrc(null)} onDone={async (url) => { await saveSetting('qrImage', url); setCropSrc(null); tap('success'); toast.success('Scanner saved') }} />}
+    </>
+  )
+}
+
 /* ======================= Bill editor ======================= */
 
 export function BillEditor() {
@@ -296,6 +354,8 @@ export function BillEditor() {
         </div>
         <span className={cn('mb-1 rounded-full px-2.5 py-1 text-[12px] font-semibold', bill.paid ? 'bg-lime-300/10 text-lime-300' : 'bg-amber-300/10 text-amber-300')}>{bill.paid ? 'Paid' : 'Payment due'}</span>
       </Card>
+
+      <PaymentDetails />
 
       <div className="mt-3">
         <Field label="Note on receipt (optional)"><Input value={bill.note ?? ''} placeholder="e.g. Please pay within 7 days" onChange={(e) => set({ note: e.target.value || undefined })} /></Field>

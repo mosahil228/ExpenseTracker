@@ -4,14 +4,15 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import NumberFlow from '@number-flow/react'
 import QRCode from 'qrcode'
-import { X, Pencil, CheckCircle2, RotateCcw, Copy } from 'lucide-react'
+import { toPng } from 'html-to-image'
+import { X, Pencil, CheckCircle2, RotateCcw, Copy, Download, Loader2 } from 'lucide-react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import '@fontsource-variable/jetbrains-mono'
 import { db } from '@/db'
 import { useSetting } from '@/lib/hooks'
 import { billTotal, billNo, rupeesInWords } from '@/lib/calc'
 import { fullDate, inr, todayISO, INR_FORMAT } from '@/lib/format'
-import { tap, copyText } from '@/lib/native'
+import { tap, copyText, saveFile } from '@/lib/native'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 
@@ -59,6 +60,7 @@ export default function BillReceipt() {
   const stageRef = useRef<HTMLDivElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const [fit, setFit] = useState(1)
+  const [capturing, setCapturing] = useState(false)
 
   const total = bill ? billTotal(bill) : 0
   const no = bill ? billNo(bill.number) : ''
@@ -95,7 +97,40 @@ export default function BillReceipt() {
   if (bill === null) { nav('/khata/bills', { replace: true }); return null }
 
   const n = bill.items.length
-  const density = n > 14 ? 2 : n > 6 ? 1 : 0 // tighter rows for long lists
+  const twoCol = n > 6 // long bills: items in two columns (left / right) so the receipt stays short
+  const density = twoCol ? (n > 24 ? 2 : 1) : 0
+  const rows = Math.ceil(n / 2)
+  const columns = twoCol ? [bill.items.slice(0, rows), bill.items.slice(rows)] : [bill.items]
+
+  async function downloadImage() {
+    if (!cardRef.current || capturing) return
+    tap('medium')
+    setCapturing(true)
+    try {
+      await new Promise((r) => setTimeout(r, 120)) // let the plain total render
+      const node = cardRef.current
+      const card = await toPng(node, { pixelRatio: 3, cacheBust: true, style: { transform: 'none', filter: 'none', margin: '0' } })
+      // put the card on a dark canvas with some breathing room + glow
+      const img = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = card })
+      const pad = Math.round(img.width * 0.07)
+      const c = document.createElement('canvas')
+      c.width = img.width + pad * 2; c.height = img.height + pad * 2
+      const ctx = c.getContext('2d')!
+      ctx.fillStyle = '#050507'; ctx.fillRect(0, 0, c.width, c.height)
+      const g1 = ctx.createRadialGradient(0, 0, 0, 0, 0, c.width * 0.9); g1.addColorStop(0, 'rgba(190,242,100,0.22)'); g1.addColorStop(1, 'rgba(190,242,100,0)')
+      ctx.fillStyle = g1; ctx.fillRect(0, 0, c.width, c.height)
+      const g2 = ctx.createRadialGradient(c.width, c.height, 0, c.width, c.height, c.width * 0.9); g2.addColorStop(0, 'rgba(34,211,238,0.16)'); g2.addColorStop(1, 'rgba(34,211,238,0)')
+      ctx.fillStyle = g2; ctx.fillRect(0, 0, c.width, c.height)
+      ctx.drawImage(img, pad, pad)
+      const b64 = c.toDataURL('image/png').split(',')[1]
+      const r = await saveFile(`Receipt-${no}-${bill!.client.replace(/[^a-z0-9]+/gi, '_')}.png`, b64, 'image/png')
+      tap('success')
+      toast.success('Receipt image saved', { description: r.savedTo ?? 'Ready to share' })
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not create the image')
+    }
+    setCapturing(false)
+  }
   const togglePaid = () => { tap('success'); db.bills.update(billId, { paid: !bill.paid, paidDate: bill.paid ? undefined : todayISO() }) }
 
   return createPortal(
@@ -185,17 +220,26 @@ export default function BillReceipt() {
             </div>
 
             {/* items */}
-            <div className="px-6">
-              <div className="mb-2 flex justify-between text-[9.5px] font-semibold tracking-[0.18em] text-zinc-500" style={MONO}><span>DESCRIPTION</span><span>AMOUNT</span></div>
-              <div className={cn(density === 2 ? 'space-y-1' : density === 1 ? 'space-y-1.5' : 'space-y-2.5')}>
-                {bill.items.map((it, i) => (
-                  <motion.div key={it.id} className="flex items-baseline gap-2"
-                    initial={{ opacity: 0, x: -14, filter: 'blur(4px)' }} animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }} transition={{ delay: 0.55 + Math.min(i, 20) * (density ? 0.035 : 0.07), duration: 0.4, ease }}>
-                    <span className="text-[11px] text-zinc-600" style={MONO}>{String(i + 1).padStart(2, '0')}</span>
-                    <span className={cn('leading-snug text-zinc-200', density === 2 ? 'text-[13px]' : 'text-[14.5px]')}>{it.desc}</span>
-                    <span className="mb-1 min-w-4 flex-1 border-b border-dotted border-white/15" />
-                    <span className={cn('font-semibold tabular-nums', density === 2 ? 'text-[12.5px]' : 'text-[14px]')} style={MONO}>{inr(it.amount)}</span>
-                  </motion.div>
+            <div className={cn(twoCol ? 'px-5' : 'px-6')}>
+              <div className={cn('grid gap-x-5', twoCol && 'grid-cols-2')}>
+                {columns.map((col, ci) => (
+                  <div key={ci} className={cn(ci === 1 && 'border-l border-dashed border-white/10 pl-5')}>
+                    <div className="mb-2 flex justify-between text-[9.5px] font-semibold tracking-[0.18em] text-zinc-500" style={MONO}><span>{twoCol ? 'ITEM' : 'DESCRIPTION'}</span><span>AMOUNT</span></div>
+                    <div className={cn(density === 2 ? 'space-y-1' : density === 1 ? 'space-y-1.5' : 'space-y-2.5')}>
+                      {col.map((it, j) => {
+                        const i = ci * rows + j
+                        return (
+                          <motion.div key={it.id} className="flex items-baseline gap-1.5"
+                            initial={{ opacity: 0, x: -14, filter: 'blur(4px)' }} animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }} transition={{ delay: 0.55 + Math.min(i, 20) * (density ? 0.035 : 0.07), duration: 0.4, ease }}>
+                            <span className={cn('text-zinc-600', twoCol ? 'text-[9.5px]' : 'text-[11px]')} style={MONO}>{String(i + 1).padStart(2, '0')}</span>
+                            <span lang="en" className={cn('min-w-0 leading-snug text-zinc-200', twoCol ? 'line-clamp-2 flex-1 text-[12px] [hyphens:auto]' : 'text-[14.5px]', density === 2 && 'text-[11.5px]')}>{it.desc}</span>
+                            {!twoCol && <span className="mb-1 min-w-2 flex-1 border-b border-dotted border-white/15" />}
+                            <span className={cn('shrink-0 font-semibold tabular-nums', twoCol ? 'text-[11.5px]' : 'text-[14px]', density === 2 && 'text-[10.5px]')} style={MONO}>{inr(it.amount)}</span>
+                          </motion.div>
+                        )
+                      })}
+                    </div>
+                  </div>
                 ))}
               </div>
             </div>
@@ -207,8 +251,12 @@ export default function BillReceipt() {
               <div className="relative flex items-center justify-between text-[10px] font-semibold tracking-[0.2em] text-lime-300/70" style={MONO}>
                 <span>{bill.paid ? 'TOTAL PAID' : 'TOTAL PAYABLE'}</span><span>INR</span>
               </div>
-              <NumberFlow value={shown} locales="en-IN" format={INR_FORMAT}
-                className="relative mt-1 block text-[42px] font-extrabold leading-none tracking-[-0.03em] text-lime-300 [text-shadow:0_0_30px_rgba(190,242,100,.45)]" />
+              {capturing ? (
+                <span className="relative mt-1 block text-[42px] font-extrabold leading-none tracking-[-0.03em] text-lime-300 tabular-nums [text-shadow:0_0_30px_rgba(190,242,100,.45)]">{inr(total)}</span>
+              ) : (
+                <NumberFlow value={shown} locales="en-IN" format={INR_FORMAT}
+                  className="relative mt-1 block text-[42px] font-extrabold leading-none tracking-[-0.03em] text-lime-300 [text-shadow:0_0_30px_rgba(190,242,100,.45)]" />
+              )}
               <p className={cn('relative mt-2 text-[11.5px] leading-snug text-zinc-400', bill.paid && 'pr-24')}>{rupeesInWords(total)}</p>
               {/* PAID stamp */}
             <AnimatePresence>
@@ -238,7 +286,7 @@ export default function BillReceipt() {
                     <button onClick={async (e) => { e.stopPropagation(); tap(); if (await copyText(upi)) toast.success('UPI ID copied') }}
                       className="mt-1.5 flex max-w-full items-center gap-1.5 rounded-lg bg-white/[0.05] px-2 py-1 text-left active:bg-white/10">
                       <span className="truncate text-[11.5px] text-lime-300" style={MONO}>{upi}</span>
-                      <Copy className="size-3 shrink-0 text-zinc-400" />
+                      {!capturing && <Copy className="size-3 shrink-0 text-zinc-400" />}
                     </button>
                   )}
                 </div>
@@ -272,11 +320,17 @@ export default function BillReceipt() {
         {controls && (
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }}
             className="fixed inset-x-0 bottom-0 z-10 mx-auto max-w-md px-4" style={{ paddingBottom: 'calc(var(--sab) + 16px)' }}>
-            <motion.button whileTap={{ scale: 0.96 }} onClick={togglePaid}
-              className={cn('flex h-13 w-full items-center justify-center gap-2 rounded-2xl text-[15px] font-bold', bill.paid ? 'bg-white/10 text-zinc-100 backdrop-blur' : 'bg-lime-300 text-zinc-950')}>
-              {bill.paid ? <><RotateCcw className="size-4" /> Mark as unpaid</> : <><CheckCircle2 className="size-5" /> Mark as paid</>}
-            </motion.button>
-            <p className="mt-2 text-center text-[12px] text-zinc-500">Tap the receipt to hide buttons, then take a screenshot</p>
+            <div className="flex gap-2">
+              <motion.button whileTap={{ scale: 0.96 }} onClick={downloadImage} disabled={capturing}
+                className="flex h-13 flex-[1.2] items-center justify-center gap-2 rounded-2xl bg-lime-300 text-[15px] font-bold text-zinc-950 disabled:opacity-60">
+                {capturing ? <Loader2 className="size-5 animate-spin" /> : <Download className="size-5" />} {capturing ? 'Saving…' : 'Download'}
+              </motion.button>
+              <motion.button whileTap={{ scale: 0.96 }} onClick={togglePaid}
+                className="flex h-13 flex-1 items-center justify-center gap-2 rounded-2xl bg-white/10 text-[14px] font-bold text-zinc-100 backdrop-blur">
+                {bill.paid ? <><RotateCcw className="size-4" /> Unpaid</> : <><CheckCircle2 className="size-4" /> Mark paid</>}
+              </motion.button>
+            </div>
+            <p className="mt-2 text-center text-[12px] text-zinc-500">Download saves the receipt as an image · or tap it to hide buttons</p>
           </motion.div>
         )}
       </AnimatePresence>
