@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion } from 'motion/react'
-import { CalendarPlus, Sparkles, TrendingUp, Gem, Repeat, AlertCircle, ChevronRight, Wallet } from 'lucide-react'
+import { CalendarPlus, Sparkles, TrendingUp, Gem, Repeat, AlertCircle, ChevronRight, Wallet, PiggyBank, Pencil } from 'lucide-react'
 import { toast } from 'sonner'
-import { Card, Money, Delta, SectionLabel, Empty, Button, ease } from '@/components/ui'
+import { Card, Money, Delta, SectionLabel, Empty, Button, Sheet, Field, MoneyInput, ease } from '@/components/ui'
 import { NetWorthChart } from '@/components/charts'
-import { useSnapshotRows, useEarnings, useInvestments, useAutopays } from '@/lib/hooks'
+import { useSnapshotRows, useEarnings, useInvestments, useAutopays, useSetting, saveSetting } from '@/lib/hooks'
 import { earningsByMonth, investmentStats } from '@/lib/calc'
-import { fullDate, inr, monthLabel, pctChange, todayISO, monthKey } from '@/lib/format'
+import { fullDate, inr, monthLabel, pctChange, todayISO, monthKey, num } from '@/lib/format'
 import { loadSampleData } from '@/lib/data'
 import { tap } from '@/lib/native'
 
@@ -41,6 +41,7 @@ export default function Home() {
       <>
         <p className="pt-2 text-[13px] font-medium text-zinc-500">{greeting()}</p>
         <h1 className="text-[28px] font-bold tracking-tight">Money Tracker</h1>
+        <div className="mt-4"><PersonalBalance /></div>
         <Empty
           icon={<Wallet className="size-7" />}
           title="Let's map your money"
@@ -95,6 +96,9 @@ export default function Home() {
           </div>
         </div>
       </motion.section>
+
+      {/* personal balance (entered by hand) */}
+      <div className="mt-3"><PersonalBalance /></div>
 
       {/* alerts */}
       {(latest.pending > 0 || latest.debt > 0 || latest.payable > 0) && (
@@ -178,5 +182,53 @@ export default function Home() {
         </ul>
       </Card>
     </>
+  )
+}
+
+/** A number you work out yourself and type in. Not calculated from anything. */
+function PersonalBalance() {
+  const value = useSetting('personalBalance')
+  const updated = useSetting('personalBalanceUpdated')
+  const [editing, setEditing] = useState(false)
+  if (value === undefined) return null
+  const amount = num(value)
+  return (
+    <>
+      <Card delay={0.05} onClick={() => setEditing(true)} className="flex items-center gap-3">
+        <div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-sky-300/10 text-sky-300"><PiggyBank className="size-5" /></div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[12px] font-medium text-zinc-500">Personal balance</div>
+          {value === '' ? (
+            <div className="text-[15px] font-semibold text-sky-300">Tap to add</div>
+          ) : (
+            <Money value={amount} className="block text-[22px] font-extrabold tracking-tight" />
+          )}
+          {updated && <div className="text-[11px] text-zinc-600">Updated {fullDate(updated)}</div>}
+        </div>
+        <div className="grid size-9 place-items-center rounded-full bg-white/[0.06] text-zinc-400"><Pencil className="size-4" /></div>
+      </Card>
+      {editing && <PersonalBalanceSheet initial={value} onClose={() => setEditing(false)} />}
+    </>
+  )
+}
+
+function PersonalBalanceSheet({ initial, onClose }: { initial: string; onClose: () => void }) {
+  const [open, setOpen] = useState(true)
+  const [val, setVal] = useState(initial)
+  const close = () => { setOpen(false); setTimeout(onClose, 250) }
+  async function save() {
+    await saveSetting('personalBalance', val.trim() === '' ? '' : String(num(val)))
+    await saveSetting('personalBalanceUpdated', val.trim() === '' ? '' : todayISO())
+    tap('success')
+    toast.success('Personal balance saved')
+    close()
+  }
+  return (
+    <Sheet open={open} onClose={close} title="Personal balance" footer={<Button className="flex-1" onClick={save}>Save</Button>}>
+      <Field label="Amount (you calculate this yourself)">
+        <MoneyInput value={val} onChange={setVal} autoFocus />
+      </Field>
+      <p className="px-1 text-[12px] leading-relaxed text-zinc-500">This number is only what you type here. It isn't added to or taken from any other total.</p>
+    </Sheet>
   )
 }
