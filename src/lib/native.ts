@@ -38,3 +38,21 @@ export const textToBase64 = (s: string) => {
   bytes.forEach((b) => (bin += String.fromCharCode(b)))
   return btoa(bin)
 }
+
+/** Copy text to the clipboard (works in the Android app and browsers) */
+export async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    ta.remove()
+    return ok
+  }
+}
