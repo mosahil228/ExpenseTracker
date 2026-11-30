@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeft, ChevronRight, Repeat, Landmark, Receipt, Database, FileSpreadsheet, DownloadCloud, UploadCloud, Sparkles, Trash2, ShieldCheck } from 'lucide-react'
@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { db, eraseAll, type Account, type AutoPay, type ExpenseHead, type AccountKind } from '@/db'
 import { PageHeader, Card, Fab, Sheet, Field, Input, MoneyInput, Button, DeleteButton, Switch, Chips, SectionLabel, Empty, listItem, Money } from '@/components/ui'
 import { useAccounts, useAutopays, useHeads } from '@/lib/hooks'
-import { exportExcel, exportBackup, restoreBackup, loadSampleData } from '@/lib/data'
+import { exportExcel, exportBackup, restoreBackup, loadSampleData, readBackupFile, backupSummary } from '@/lib/data'
 import { inr, num, str } from '@/lib/format'
 import { tap } from '@/lib/native'
 import { cn } from '@/lib/utils'
@@ -249,9 +249,24 @@ function HeadSheet({ item, count, onClose }: { item: ExpenseHead | null; count: 
 export function DataPage() {
   const fileRef = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const run = (key: string, fn: () => Promise<void>, ok: string) => async () => {
+  const [pending, setPending] = useState<{ name: string; backup: Awaited<ReturnType<typeof readBackupFile>> } | null>(null)
+  const run = (key: string, fn: () => Promise<unknown>, ok: string) => async () => {
+    if (busy) return
     setBusy(key)
     try { await fn(); tap('success'); toast.success(ok) } catch (e) { toast.error(e instanceof Error ? e.message : 'Something went wrong') }
+    setBusy(null)
+  }
+  const exportRun = (key: string, fn: () => Promise<{ savedTo?: string; shared: boolean }>) => async () => {
+    if (busy) return
+    setBusy(key)
+    try {
+      const r = await fn()
+      tap('success')
+      if (r.savedTo) toast.success('File saved', { description: r.savedTo })
+      else if (r.shared) toast.success('File ready')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not save the file')
+    }
     setBusy(null)
   }
   const Row = ({ k, icon, title, sub, onClick, danger }: { k: string; icon: ReactNode; title: string; sub: string; onClick: () => void; danger?: boolean }) => (
@@ -266,19 +281,58 @@ export function DataPage() {
     </Card>
   )
   const [confirmErase, setConfirmErase] = useState(false)
+  const sum = pending ? backupSummary(pending.backup) : null
 
   return (
     <>
       <SubHeader title="Excel & backup" />
       <div className="space-y-2.5">
-        <Row k="xlsx" icon={<FileSpreadsheet className="size-5 text-lime-300" />} title="Export to Excel" sub="Monthly, daily earnings, investments, auto-pay" onClick={run('xlsx', exportExcel, 'Excel file ready')} />
-        <Row k="backup" icon={<DownloadCloud className="size-5" />} title="Backup" sub="Save everything as one file (Drive, WhatsApp…)" onClick={run('backup', exportBackup, 'Backup ready')} />
-        <Row k="restore" icon={<UploadCloud className="size-5" />} title="Restore backup" sub="Replaces all data with the backup file" onClick={() => fileRef.current?.click()} />
+        <Row k="xlsx" icon={<FileSpreadsheet className="size-5 text-lime-300" />} title="Export to Excel" sub="All your data in sheets. Can also be used to restore." onClick={exportRun('xlsx', exportExcel)} />
+        <Row k="backup" icon={<DownloadCloud className="size-5" />} title="Backup" sub="Save everything as one file (Drive, WhatsApp…)" onClick={exportRun('backup', exportBackup)} />
+        <Row k="restore" icon={<UploadCloud className="size-5" />} title="Restore / import" sub="Pick a backup (.json) or an exported Excel file" onClick={() => fileRef.current?.click()} />
       </div>
-      <input ref={fileRef} type="file" accept="application/json,.json" className="hidden" onChange={(e) => {
+      <p className="mt-3 px-1 text-[12px] leading-relaxed text-zinc-600">Files are saved in your phone's Documents/MoneyTracker folder, and you can also send them to Drive or WhatsApp.</p>
+      {/* accept any file: Android greys out backups whose type it doesn't recognise */}
+      <input ref={fileRef} type="file" className="hidden" onChange={async (e) => {
         const f = e.target.files?.[0]; e.target.value = ''
-        if (f) run('restore', () => restoreBackup(f), 'Backup restored')()
+        if (!f) return
+        setBusy('restore')
+        try { setPending({ name: f.name, backup: await readBackupFile(f) }) } catch (err) { toast.error(err instanceof Error ? err.message : 'Could not read that file') }
+        setBusy(null)
       }} />
+
+      <Sheet open={!!pending} onClose={() => setPending(null)} title="Restore this backup?">
+        {sum && pending && (
+          <>
+            <div className="rounded-2xl bg-white/[0.04] p-4 text-[13px] text-zinc-400">
+              <div className="truncate font-semibold text-zinc-200">{pending.name}</div>
+              <div className="mt-0.5">Saved {fullDateTime(sum.exportedAt)}</div>
+              <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                {[['Months', sum.months], ['Earnings', sum.earnings], ['Invest', sum.investments], ['People', sum.people], ['Khata', sum.khata], ['Bills', sum.bills]].map(([l, v]) => (
+                  <div key={l} className="rounded-xl bg-white/[0.04] py-2"><div className="text-[16px] font-bold text-zinc-100">{v}</div><div className="text-[11px]">{l}</div></div>
+                ))}
+              </div>
+            </div>
+            <div className="mt-4 space-y-2">
+              <Button className="w-full" loading={busy === 'merge'} onClick={async () => {
+                setBusy('merge')
+                try { const n = await restoreBackup(pending.backup, 'merge'); tap('success'); toast.success(n ? `Added ${n} records` : 'Nothing new to add', { description: 'Everything already on your phone was kept' }); setPending(null) }
+                catch (e) { toast.error(e instanceof Error ? e.message : 'Restore failed') }
+                setBusy(null)
+              }}>Add to my data (keep everything)</Button>
+              <ReplaceButton onConfirm={async () => {
+                setBusy('replace')
+                try { await exportBackup().catch(() => {}); await restoreBackup(pending.backup, 'replace'); tap('success'); toast.success('Backup restored'); setPending(null) }
+                catch (e) { toast.error(e instanceof Error ? e.message : 'Restore failed') }
+                setBusy(null)
+              }} />
+              <p className="px-1 pt-1 text-[12px] leading-relaxed text-zinc-500">
+                <b className="text-zinc-300">Add</b> keeps all your current data and only adds what's missing. <b className="text-zinc-300">Replace</b> swaps your data for the backup's copy (a safety backup of your current data is saved first).
+              </p>
+            </div>
+          </>
+        )}
+      </Sheet>
 
       <SectionLabel>Danger zone</SectionLabel>
       <div className="space-y-2.5">
@@ -293,4 +347,19 @@ export function DataPage() {
       </Sheet>
     </>
   )
+}
+
+function ReplaceButton({ onConfirm }: { onConfirm: () => void }) {
+  const [armed, setArmed] = useState(false)
+  useEffect(() => { if (!armed) return; const t = setTimeout(() => setArmed(false), 3000); return () => clearTimeout(t) }, [armed])
+  return (
+    <Button variant={armed ? 'danger' : 'soft'} className="w-full" onClick={() => (armed ? onConfirm() : setArmed(true))}>
+      {armed ? 'Tap again to replace' : 'Replace with backup'}
+    </Button>
+  )
+}
+
+function fullDateTime(iso: string) {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })
 }

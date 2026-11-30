@@ -69,29 +69,83 @@ export async function exportExcel() {
   add('Bills', bills.map((b) => ({ BILL: billNo(b.number), CLIENT: b.client, WORK: b.title ?? '', DATE: b.date, ITEMS: b.items.length, TOTAL: billTotal(b), STATUS: b.paid ? 'Paid' : 'Due', 'PAID ON': b.paidDate ?? '' })))
   add('Bill Items', bills.flatMap((b) => b.items.map((i) => ({ BILL: billNo(b.number), CLIENT: b.client, DETAILS: i.desc, AMOUNT: i.amount }))))
   add('Auto Pay', autopays.map((a) => ({ NAME: a.name, AMOUNT: a.amount, DAY: a.day ?? '', ACTIVE: a.active ? 'Yes' : 'No' })))
+  // hidden sheet with the full backup, so this Excel file can also be used to restore
+  const json = JSON.stringify(await buildBackup())
+  const chunks: string[][] = []
+  for (let i = 0; i < json.length; i += CHUNK) chunks.push([json.slice(i, i + CHUNK)])
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(chunks), BACKUP_SHEET)
+  wb.Workbook = { ...(wb.Workbook ?? {}), Sheets: wb.SheetNames.map((n) => ({ name: n, Hidden: n === BACKUP_SHEET ? 1 : 0 })) }
   const b64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' }) as string
-  await saveFile(`money-tracker-${todayISO()}.xlsx`, b64, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  return saveFile(`money-tracker-${todayISO()}.xlsx`, b64, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 }
 
 /* ---------------- Full backup / restore ---------------- */
 
-export async function exportBackup() {
-  const data: Record<string, unknown[]> = {}
+type BackupData = Record<string, unknown[]>
+interface BackupFile { app: 'money-tracker'; version: number; exportedAt: string; data: BackupData }
+
+async function buildBackup(): Promise<BackupFile> {
+  const data: BackupData = {}
   for (const t of ALL_TABLES) data[t] = await db.table(t).toArray()
-  const json = JSON.stringify({ app: 'money-tracker', version: 1, exportedAt: new Date().toISOString(), data })
-  await saveFile(`money-tracker-backup-${todayISO()}.json`, textToBase64(json), 'application/json')
+  return { app: 'money-tracker', version: 1, exportedAt: new Date().toISOString(), data }
 }
 
-export async function restoreBackup(file: File) {
-  const parsed = JSON.parse(await file.text())
-  if (parsed?.app !== 'money-tracker' || !parsed.data) throw new Error('This is not a Money Tracker backup file')
+export async function exportBackup() {
+  const json = JSON.stringify(await buildBackup())
+  return saveFile(`money-tracker-backup-${todayISO()}.json`, textToBase64(json), 'application/json')
+}
+
+const BACKUP_SHEET = '_backup'
+const CHUNK = 30000 // Excel cells hold max 32,767 characters
+
+/** Read a picked file: a .json backup OR an Excel file exported by this app. */
+export async function readBackupFile(file: File): Promise<BackupFile> {
+  const buf = new Uint8Array(await file.arrayBuffer())
+  const isZip = buf[0] === 0x50 && buf[1] === 0x4b // xlsx files start with "PK"
+  let parsed: BackupFile | null = null
+  if (isZip) {
+    const wb = XLSX.read(buf, { type: 'array' })
+    const ws = wb.Sheets[BACKUP_SHEET]
+    if (!ws) throw new Error('This Excel file has no backup inside. Export a new Excel file from this version of the app.')
+    const rows = XLSX.utils.sheet_to_json<string[]>(ws, { header: 1, raw: true })
+    parsed = JSON.parse(rows.map((r) => String(r[0] ?? '')).join(''))
+  } else {
+    try { parsed = JSON.parse(new TextDecoder().decode(buf)) } catch { throw new Error('This file is not a Money Tracker backup') }
+  }
+  if (parsed?.app !== 'money-tracker' || !parsed.data) throw new Error('This file is not a Money Tracker backup')
+  return parsed
+}
+
+export function backupSummary(b: BackupFile) {
+  const n = (t: string) => (Array.isArray(b.data[t]) ? b.data[t].length : 0)
+  return { months: n('snapshots'), earnings: n('earnings'), investments: n('investments'), people: n('contacts'), khata: n('khata'), bills: n('bills'), exportedAt: b.exportedAt }
+}
+
+/**
+ * mode 'merge'  → keep everything on the phone, only ADD records the phone doesn't have (nothing is deleted)
+ * mode 'replace'→ replace each section that exists in the backup with the backup's copy
+ */
+export async function restoreBackup(b: BackupFile, mode: 'merge' | 'replace') {
+  let added = 0
   await db.transaction('rw', db.tables, async () => {
     for (const t of ALL_TABLES) {
-      if (!Array.isArray(parsed.data[t])) continue // older backup without this table → keep what's on the phone
-      await db.table(t).clear()
-      await db.table(t).bulkPut(parsed.data[t])
+      const rows = b.data[t]
+      if (!Array.isArray(rows)) continue // older backup without this section → keep what's on the phone
+      const table = db.table(t)
+      if (mode === 'replace') {
+        await table.clear()
+        await table.bulkPut(rows)
+        added += rows.length
+      } else {
+        const pk = table.schema.primKey.keyPath as string
+        const existing = new Set((await table.toCollection().primaryKeys()).map(String))
+        const fresh = rows.filter((r) => !existing.has(String((r as Record<string, unknown>)[pk])))
+        if (fresh.length) await table.bulkPut(fresh)
+        added += fresh.length
+      }
     }
   })
+  return added
 }
 
 /* ---------------- Sample data (from your dummy sheet) ---------------- */

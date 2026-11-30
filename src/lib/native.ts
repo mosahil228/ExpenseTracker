@@ -16,20 +16,55 @@ export function tap(kind: 'light' | 'medium' | 'success' | 'warning' = 'light') 
   p.catch(() => {})
 }
 
-/** Save a file: share sheet on Android (Drive, WhatsApp, Files…), download in a browser. */
-export async function saveFile(name: string, base64: string, mime: string) {
-  if (isNative) {
-    const res = await Filesystem.writeFile({ path: name, data: base64, directory: Directory.Cache })
-    await Share.share({ title: name, files: [res.uri] })
-    return
+/**
+ * Save a file.
+ * Android: saves a copy in Documents/MoneyTracker (visible in the Files app), then opens the share sheet
+ * (Drive, WhatsApp…). Browser: normal download.
+ * Returns where it was saved, so the UI can tell the user.
+ */
+export async function saveFile(name: string, base64: string, mime: string): Promise<{ savedTo?: string; shared: boolean }> {
+  if (!isNative) {
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 4000)
+    return { savedTo: 'Downloads', shared: false }
   }
-  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
-  const url = URL.createObjectURL(new Blob([bytes], { type: mime }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 2000)
+
+  let savedTo: string | undefined
+  const writeDocs = () => Filesystem.writeFile({ path: `MoneyTracker/${name}`, data: base64, directory: Directory.Documents, recursive: true })
+  try {
+    await writeDocs()
+    savedTo = `Documents/MoneyTracker/${name}`
+  } catch {
+    // Android 10 and older need storage permission for Documents
+    try {
+      const perm = await Filesystem.requestPermissions()
+      if (perm.publicStorage === 'granted') { await writeDocs(); savedTo = `Documents/MoneyTracker/${name}` }
+    } catch { /* fall through to share */ }
+  }
+
+  let shared = false
+  let shareError: unknown
+  try {
+    const res = await Filesystem.writeFile({ path: name, data: base64, directory: Directory.Cache })
+    await Share.share({ title: name, dialogTitle: 'Save or send file', files: [res.uri] })
+    shared = true
+  } catch (e) {
+    shareError = e
+  }
+
+  if (!savedTo && !shared) {
+    const msg = shareError instanceof Error ? shareError.message : String(shareError ?? '')
+    if (/cancel/i.test(msg)) return { shared: false }
+    throw new Error(`Could not save the file${msg ? `: ${msg}` : ''}`)
+  }
+  return { savedTo, shared }
 }
 
 export const textToBase64 = (s: string) => {
